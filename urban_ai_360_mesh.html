@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>URBAN AI — 360° Mesh Reconstruction</title>
+<style>
+:root{--bg:#f4f6f8;--panel:#fff;--ink:#17202a;--muted:#6b7280;--accent:#2563eb;--line:#e4e8ee}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 Inter,system-ui,Segoe UI,Arial;background:var(--bg);color:var(--ink)}
+header{height:68px;padding:0 22px;display:flex;align-items:center;justify-content:space-between;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.brand{font-weight:800;letter-spacing:.08em;font-size:17px}.brand span{color:var(--accent)}.sub{font-size:12px;color:var(--muted)}
+main{display:grid;grid-template-columns:340px minmax(0,1fr);gap:16px;padding:16px;max-width:1700px;margin:auto}
+aside{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px;height:calc(100vh - 100px);overflow:auto}
+section{min-width:0}.viewer{height:calc(100vh - 100px);min-height:520px;background:#111;border-radius:18px;overflow:hidden;position:relative;border:1px solid #dfe3e8}
+h2{font-size:15px;margin:0 0 12px}.group{padding:12px 0;border-bottom:1px solid var(--line)}.group:last-child{border:0}
+label{display:block;font-weight:600;margin:0 0 7px}button,.filebtn{border:0;border-radius:11px;padding:10px 12px;font-weight:650;cursor:pointer;background:#edf2f7;color:#18212b;transition:.15s}
+button:hover,.filebtn:hover{filter:brightness(.97);transform:translateY(-1px)}button.primary{background:var(--accent);color:white;width:100%}button:disabled{opacity:.5;cursor:wait;transform:none}
+input[type=file]{display:none}input[type=range]{width:100%}.filebtn{display:block;text-align:center;background:#edf2f7}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}.status{background:#f5f7fa;border-radius:10px;padding:10px;color:#4b5563;font-size:12px;min-height:42px}
+#log{font-size:12px;color:#56606d;white-space:pre-wrap;max-height:150px;overflow:auto}
+#canvasWrap{position:absolute;inset:0}#canvasWrap canvas{display:block;width:100%;height:100%}
+.overlay{position:absolute;top:12px;left:12px;background:rgba(255,255,255,.92);padding:9px 12px;border-radius:10px;font-size:12px;z-index:2;backdrop-filter:blur(8px)}
+.help{font-size:12px;color:var(--muted)}.badge{display:inline-block;background:#e8f0ff;color:#1d4ed8;padding:3px 7px;border-radius:999px;font-size:11px;margin:2px}
+#imgs{font-size:12px;max-height:120px;overflow:auto;color:#536071}footer{font-size:11px;color:#8b95a1;padding-top:8px}
+@media(max-width:850px){main{grid-template-columns:1fr;padding:10px}aside{height:auto;max-height:none}.viewer{height:65vh;min-height:420px}header{padding:0 14px}}
+</style>
+</head>
+<body>
+<header><div><div class="brand">URBAN <span>AI</span> / 360 MESH</div><div class="sub">Panoramas → profondeur IA → maillage texturé</div></div><div class="badge">Local browser pipeline</div></header>
+<main>
+<aside>
+<h2>Reconstruction 360°</h2>
+<div class="group">
+<label>1 — Importer tes panoramas</label>
+<label class="filebtn" for="files">Choisir images 360°</label>
+<input id="files" type="file" accept="image/*" multiple>
+<div class="help" style="margin-top:8px">JPG / PNG / WebP. Images panoramiques équirectangulaires recommandées (ratio proche de 2:1).</div>
+<div id="imgs" style="margin-top:8px">Aucune image importée.</div>
+</div>
+<div class="group">
+<label>2 — Reconstruction</label>
+<button class="primary" id="build">Estimer profondeur & créer le mesh</button>
+<div class="help" style="margin-top:7px">Le modèle de profondeur IA se télécharge au premier lancement. Internet requis.</div>
+</div>
+<div class="group">
+<label>Qualité du maillage</label>
+<select id="quality" style="width:100%;padding:9px;border:1px solid var(--line);border-radius:9px">
+<option value="96">Rapide (96 × 48)</option><option value="160" selected>Équilibré (160 × 80)</option><option value="256">Détaillé (256 × 128 — plus lourd)</option>
+</select>
+</div>
+<div class="group">
+<label>Échelle de relief <span id="scaleTxt">1.0</span></label>
+<input id="scale" type="range" min="0.2" max="3" value="1" step="0.1">
+<div class="help">Amplifie / réduit la profondeur estimée (relief visuel).</div>
+</div>
+<div class="group">
+<label>Visibilité</label>
+<div class="actions">
+<button id="wire">Afficher wireframe</button><button id="reset">Réinitialiser vue</button>
+<button id="clear" style="grid-column:span 2">Effacer les modèles</button>
+</div>
+</div>
+<div class="group">
+<label>État</label><div class="status" id="status">Importe une ou plusieurs images 360° pour commencer.</div>
+<div id="log"></div>
+</div>
+<footer>Cette reconstruction est une estimation visuelle de profondeur par panorama. Ce n'est pas une photogrammétrie multi-vues calibrée : les panoramas ne sont pas automatiquement alignés ni fusionnés dans un bâtiment métriquement exact.</footer>
+</aside>
+<section>
+<div class="viewer"><div class="overlay">Clique-glisse : orbiter · Molette : zoom · Shift + glisse : déplacer</div><div id="canvasWrap"></div></div>
+</section>
+</main>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import {OrbitControls} from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js';
+const wrap=document.getElementById('canvasWrap'),status=document.getElementById('status'),log=document.getElementById('log');
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(wrap.clientWidth,wrap.clientHeight);renderer.setClearColor(0x101419);renderer.outputColorSpace=THREE.SRGBColorSpace;wrap.appendChild(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x101419);
+const camera=new THREE.PerspectiveCamera(60,wrap.clientWidth/wrap.clientHeight,.01,2000);camera.position.set(0,1.3,4);
+const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.target.set(0,0,0);controls.minDistance=.3;controls.maxDistance=60;
+scene.add(new THREE.HemisphereLight(0xffffff,0x59606b,2.1));const dl=new THREE.DirectionalLight(0xffffff,1.6);dl.position.set(2,5,3);scene.add(dl);
+const axes=new THREE.AxesHelper(1.3);scene.add(axes);
+const modelGroup=new THREE.Group();scene.add(modelGroup);
+let files=[],modelMeshes=[],depthPipe=null,wire=false;
+function resize(){const w=wrap.clientWidth,h=wrap.clientHeight;camera.aspect=w/h;camera.updateProjectionMatrix();renderer.setSize(w,h)}
+window.addEventListener('resize',resize);
+function animate(){requestAnimationFrame(animate);controls.update();renderer.render(scene,camera)}animate();
+const fileInput=document.getElementById('files');
+fileInput.addEventListener('change',()=>{files=[...fileInput.files];document.getElementById('imgs').textContent=files.map((f,i)=>`${i+1}. ${f.name} (${Math.round(f.size/1024)} Ko)`).join('\n')||'Aucune image importée';status.textContent=`${files.length} image(s) importée(s).`});
+function clearModels(){modelGroup.clear();modelMeshes=[]}
+document.getElementById('clear').onclick=()=>{clearModels();status.textContent='Modèles effacés.'};
+document.getElementById('reset').onclick=()=>{camera.position.set(0,1.3,4);controls.target.set(0,0,0);controls.update()};
+document.getElementById('wire').onclick=()=>{wire=!wire;modelMeshes.forEach(m=>{m.material.wireframe=wire});document.getElementById('wire').textContent=wire?'Masquer wireframe':'Afficher wireframe'};
+document.getElementById('scale').oninput=e=>document.getElementById('scaleTxt').textContent=Number(e.target.value).toFixed(1);
+function logmsg(s){log.textContent=s}
+async function loadDepth(){
+ if(depthPipe)return depthPipe;
+ status.textContent='Chargement du modèle de profondeur IA…';
+ logmsg('Chargement Transformers.js et Depth Anything Small…');
+ const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2');
+ depthPipe=await pipeline('depth-estimation','Xenova/depth-anything-small-hf');
+ return depthPipe;
+}
+function readImg(file){return new Promise((res,rej)=>{const url=URL.createObjectURL(file),img=new Image();img.onload=()=>res({img,url});img.onerror=rej;img.src=url})}
+function getDepthArray(out){
+ let d=out.depth;
+ if(d instanceof HTMLCanvasElement){let c=d.getContext('2d').getImageData(0,0,d.width,d.height);return {data:new Float32Array(c.data.filter((_,i)=>i%4===0)),w:d.width,h:d.height}}
+ if(d&&d.data&&d.width&&d.height)return {data:new Float32Array(d.data),w:d.width,h:d.height};
+ if(out.depth&&out.depth.data&&out.depth.dims){let dims=out.depth.dims;return {data:new Float32Array(out.depth.data),w:dims.at(-1),h:dims.at(-2)}}
+ throw new Error('Sortie de profondeur inconnue du modèle.');
+}
+function depthToMesh(img,depth,w,h,scale){
+ const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d');
+ // Sample panorama source in equirectangular format to the depth map dimensions.
+ ctx.drawImage(img,0,0,w,h);const pix=ctx.getImageData(0,0,w,h).data;
+ let min=Infinity,max=-Infinity;for(let i=0;i<depth.length;i++){min=Math.min(min,depth[i]);max=Math.max(max,depth[i])}
+ const span=Math.max(1e-6,max-min);
+ // depth models often return inverse-depth-like values; normalize and create a spherical shell.
+ const verts=[],colors=[],uvs=[],indices=[];
+ const radialMin=1.1,radialMax=4.2;
+ for(let y=0;y<h;y++){const lat=Math.PI*(.5-y/(h-1));const cosLat=Math.cos(lat),sinLat=Math.sin(lat);
+  for(let x=0;x<w;x++){const lon=2*Math.PI*(x/(w-1)-.5);let normalized=(depth[y*w+x]-min)/span;
+   // Robust smooth relief: avoid near-zero and excessive spikes.
+   normalized=Math.max(0,Math.min(1,normalized));const radius=(radialMin+(1-normalized)*(radialMax-radialMin))*scale;
+   const xx=radius*cosLat*Math.sin(lon),yy=radius*sinLat,zz=radius*cosLat*Math.cos(lon);
+   verts.push(xx,yy,zz);const k=(y*w+x)*4;colors.push(pix[k]/255,pix[k+1]/255,pix[k+2]/255);uvs.push(x/(w-1),1-y/(h-1));
+  }
+ }
+ for(let y=0;y<h-1;y++)for(let x=0;x<w-1;x++){let a=y*w+x,b=a+1,c=a+w,d=c+1;indices.push(a,c,b,b,c,d)}
+ const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));geo.setIndex(indices);geo.computeVertexNormals();
+ // Vertex colors preserve the original panoramic pixels directly on mesh.
+ const mat=new THREE.MeshStandardMaterial({vertexColors:true,side:THREE.DoubleSide,roughness:.92,metalness:0,wireframe:wire});
+ const mesh=new THREE.Mesh(geo,mat);return mesh;
+}
+document.getElementById('build').onclick=async()=>{
+ if(!files.length){status.textContent='Importe d’abord des images panoramiques.';return}
+ const btn=document.getElementById('build');btn.disabled=true;clearModels();
+ try{
+ const pipe=await loadDepth(),quality=Number(document.getElementById('quality').value),scale=Number(document.getElementById('scale').value);
+ for(let i=0;i<files.length;i++){
+  status.textContent=`Analyse profondeur IA ${i+1}/${files.length}…`;
+  const {img,url}=await readImg(files[i]);
+  const result=await pipe(img);let dm=getDepthArray(result);
+  // Downsample depth to selected mesh width, corresponding 2:1 pano.
+  const w=quality,h=Math.max(32,Math.round(quality/2));
+  const dcanvas=document.createElement('canvas');dcanvas.width=dm.w;dcanvas.height=dm.h;
+  const dctx=dcanvas.getContext('2d');const imageData=dctx.createImageData(dm.w,dm.h);
+  for(let j=0;j<dm.data.length;j++){let v=dm.data[j];let q=Number.isFinite(v)?Math.max(0,Math.min(255,Math.round((v-dmin)/(dmax-dmin+1e-8)*255))):0;let z=j*4;imageData.data[z]=q;imageData.data[z+1]=q;imageData.data[z+2]=q;imageData.data[z+3]=255}
+  dctx.putImageData(imageData,0,0);
+  let dmin=Infinity,dmax=-Infinity;for(let j=0;j<dm.data.length;j++){const v=dm.data[j];if(Number.isFinite(v)){if(v<dmin)dmin=v;if(v>dmax)dmax=v}}const dc=dctx.getImageData(0,0,dm.w,dm.h).data,depthSmall=new Float32Array(w*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let sx=Math.min(dm.w-1,Math.floor(x/w*dm.w)),sy=Math.min(dm.h-1,Math.floor(y/h*dm.h));depthSmall[y*w+x]=dc[(sy*dm.w+sx)*4]/255}
+  // make image color sampling resolution match depth mesh; full-resolution image source.
+  const mesh=depthToMesh(img,depthSmall,w,h,scale);mesh.position.x=(i-(files.length-1)/2)*.25;modelGroup.add(mesh);modelMeshes.push(mesh);URL.revokeObjectURL(url);
+ }
+ status.textContent=`Terminé : ${modelMeshes.length} mesh(s) 3D créé(s). Utilise souris et molette pour explorer.`;
+ logmsg('Maillage triangulaire construit à partir de la profondeur estimée. Les panoramas sont traités séparément et décalés légèrement pour éviter la superposition totale.');
+ }catch(err){console.error(err);status.textContent='Erreur : '+(err?.message||err);logmsg('Vérifie la connexion Internet et réessaie. Le modèle IA nécessite un téléchargement initial.')}
+ finally{btn.disabled=false}
+};
+</script>
+</body>
+</html>
